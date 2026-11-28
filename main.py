@@ -28,8 +28,9 @@ LOG_FILE = "chat_history.csv"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
 MODEL_CANDIDATES = [
-    "gemini-2.5-flash-lite",
     "gemini-2.5-flash",
+    "gemini-2.5-flash-lite",
+    "gemini-2.0-flash",
     "gemini-2.0-flash-lite",
 ]
 
@@ -44,7 +45,6 @@ def normalize_text(text: str) -> str:
 
 
 def load_product_catalog(excel_path: str) -> List[dict]:
-    """Đọc dữ liệu sản phẩm và link từ Excel làm nguồn tham chiếu."""
     if not os.path.exists(excel_path):
         return []
     try:
@@ -104,13 +104,12 @@ def retrieve_relevant_context(query: str, limit: int = 5) -> str:
     stopwords = {
         "sua", "vinamilk", "gia", "bao", "nhieu", "loai", "cho", "cua", "tu",
         "van", "toi", "bi", "di", "ung", "nen", "tranh", "san", "pham", "nao",
-        "la", "gi", "thi", "va", "hay", "co", "khong", "duoc", "nhung"
+        "la", "gi", "thi", "va", "hay", "co", "khong", "duoc", "nhung", "tot"
     }
     tokens = [t for t in q_norm.split() if len(t) >= 2 and t not in stopwords]
     if not tokens:
         tokens = [t for t in q_norm.split() if len(t) >= 2]
 
-    # Mở rộng từ khóa cho các câu hỏi dị ứng / thành phần
     if any(k in q_norm for k in ["di ung", "lactose", "dam sua", "dau nanh", "hat", "gluten"]):
         tokens.extend(["sua", "dau nanh", "hat", "bot", "chua", "tuoi", "thanh phan"])
 
@@ -153,8 +152,8 @@ QUY TẮC CỐT LÕI — TRẢ LỜI ĐÚNG TRỌNG TÂM, KHÔNG DÀI DÒNG LAN 
 2. TUYỆT ĐỐI KHÔNG bê nguyên văn cả dòng dữ liệu thô từ file/bảng vào câu trả lời. Hãy tổng hợp, diễn đạt lại tự nhiên, gọn gàng, dễ đọc.
 3. Khi người dùng hỏi về DỊ ỨNG hoặc NÊN TRÁNH SẢN PHẨM NÀO:
    - Phân tích rõ các nhóm sản phẩm Vinamilk thường chứa thành phần liên quan (như đạm sữa bò/lactose trong sữa tươi, sữa chua, sữa bột; đậu nành/hạt trong sữa hạt; lúa mạch/ngũ cốc...).
-   - Gợi ý nhóm sản phẩm thay thế phù hợp hơn (ví dụ sữa hạt nếu không dung nạp lactose/đạm sữa bò, hoặc ngược lại tùy loại dị ứng) và nhắc người dùng kiểm tra kỹ bảng thành phần trên bao bì / tham khảo ý kiến bác sĩ nếu dị ứng nặng.
-4. Nếu có đề cập sản phẩm cụ thể, gắn link sản phẩm tương ứng (từ dữ liệu tham chiếu nếu có, hoặc https://www.vinamilk.com.vn/) ở cuối mỗi sản phẩm trên một dòng riêng để giao diện hiển thị nút mở sản phẩm.
+   - Gợi ý nhóm sản phẩm thay thế phù hợp hơn và nhắc kiểm tra kỹ bảng thành phần trên bao bì / tham khảo ý kiến bác sĩ nếu dị ứng nặng.
+4. Nếu có đề cập sản phẩm cụ thể, ghi rõ tên sản phẩm trên một dòng riêng và gắn link sản phẩm tương ứng (từ dữ liệu tham chiếu nếu có, hoặc https://www.vinamilk.com.vn/) ở cuối mỗi sản phẩm trên một dòng riêng.
 5. Trả lời bằng tiếng Việt ngắn gọn, rõ ý, giữ đúng phong cách tư vấn của Vinamilk.
 """.strip()
 
@@ -176,7 +175,11 @@ async def serve_home():
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok", "catalog_count": len(PRODUCT_CATALOG)}
+    return {
+        "status": "ok",
+        "has_api_key": bool(GEMINI_API_KEY),
+        "catalog_count": len(PRODUCT_CATALOG),
+    }
 
 
 @app.post("/chat")
@@ -186,7 +189,10 @@ async def chat_endpoint(payload: ChatRequest):
         raise HTTPException(status_code=400, detail="Tin nhắn không được để trống.")
 
     if not GEMINI_API_KEY:
-        raise HTTPException(status_code=500, detail="Chưa cấu hình biến môi trường GEMINI_API_KEY trên server.")
+        return {
+            "reply": "Hệ thống chưa nhận được GEMINI_API_KEY trên Render. Bạn vào mục Environment trên Render để thêm biến GEMINI_API_KEY nhé.",
+            "model": "no-key",
+        }
 
     context_hint = retrieve_relevant_context(user_message, limit=5)
     client = genai.Client(api_key=GEMINI_API_KEY)
@@ -204,7 +210,7 @@ async def chat_endpoint(payload: ChatRequest):
         )
     )
 
-    last_error = None
+    last_error = ""
     for model_name in MODEL_CANDIDATES:
         try:
             response = client.models.generate_content(
@@ -224,9 +230,8 @@ async def chat_endpoint(payload: ChatRequest):
             last_error = str(exc)
             continue
 
-    fallback_reply = (
-        "Chào bạn, hiện trợ lý AI của Vinamilk đang tạm thời bận. "
-        "Bạn có thể xem thông tin sản phẩm chi tiết tại https://www.vinamilk.com.vn/"
-    )
-    log_chat(user_message, f"[FALLBACK] {last_error}", "fallback")
-    return {"reply": fallback_reply, "model": "fallback"}
+    log_chat(user_message, f"[ERROR] {last_error}", "error")
+    return {
+        "reply": f"Chào bạn, hiện trợ lý AI đang tạm thời gián đoạn kết nối ({last_error[:120]}). Bạn có thể tham khảo trực tiếp thông tin sản phẩm tại https://www.vinamilk.com.vn/",
+        "model": "fallback",
+    }

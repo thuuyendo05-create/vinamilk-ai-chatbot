@@ -1,6 +1,6 @@
 fastapi
 uvicorn
-google-genai
-python-dotenv
 pandas
 openpyxl
+google-genai
+pydantic
