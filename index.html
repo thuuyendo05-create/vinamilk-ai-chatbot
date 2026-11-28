@@ -270,7 +270,7 @@
       border-bottom: 1px solid #edf2ff;
     }
     .info-block {
-      margin-bottom: 8px;
+      margin-bottom: 7px;
       font-size: 14.5px;
       line-height: 1.55;
       color: #1e293b;
@@ -528,7 +528,7 @@
     }
 
     function isFieldLine(text) {
-      return /^(nhóm|đối\s*tượng(\s*sử\s*dụng)?|giá\s*bán(\s*tham\s*khảo)?|thành\s*phần(\s*chính)?|đặc\s*điểm[^:]*|thông\s*tin\s*dinh\s*dưỡng[^:]*|hướng\s*dẫn\s*sử\s*dụng|bảo\s*quản|quy\s*cách|chi\s*tiết)\s*:/i.test(text);
+      return /^(nhóm|đối\s*tượng(\s*sử\s*dụng)?|độ\s*tuổi|điểm\s*nổi\s*bật|công\s*dụng|giá\s*bán(\s*tham\s*khảo)?|thành\s*phần(\s*chính)?|đặc\s*điểm[^:]*|thông\s*tin\s*dinh\s*dưỡng[^:]*|hướng\s*dẫn\s*sử\s*dụng|bảo\s*quản|quy\s*cách|chi\s*tiết)\s*:/i.test(text);
     }
 
     function looksLikeProductName(rawLine, cleaned) {
@@ -577,7 +577,10 @@
         html += `<div class="info-block"><span class="info-label">Nhóm:</span> ${escapeHtml(card.group)}</div>`;
       }
       if (card.target) {
-        html += `<div class="info-block"><span class="info-label">Đối tượng sử dụng:</span> ${escapeHtml(card.target)}</div>`;
+        html += `<div class="info-block"><span class="info-label">Đối tượng / Độ tuổi:</span> ${escapeHtml(card.target)}</div>`;
+      }
+      if (card.highlight) {
+        html += `<div class="info-block"><span class="info-label">Điểm nổi bật:</span> ${escapeHtml(card.highlight)}</div>`;
       }
       if (card.price) {
         html += `<div class="info-block"><span class="info-label">Giá bán tham khảo:</span>${formatSubItems(card.price, "price")}</div>`;
@@ -708,6 +711,7 @@
             title: cleaned,
             group: "",
             target: "",
+            highlight: "",
             price: "",
             ingredient: "",
             nutritionLabel: "Thông tin dinh dưỡng:",
@@ -728,6 +732,7 @@
               title: cleanText(matchName[1]),
               group: "",
               target: "",
+              highlight: "",
               price: "",
               ingredient: "",
               nutritionLabel: "Thông tin dinh dưỡng:",
@@ -743,9 +748,12 @@
           if (/^nhóm\s*:/i.test(cleaned)) {
             card.group = cleaned.replace(/^nhóm\s*:/i, "").trim();
             field = "group";
-          } else if (/^đối\s*tượng(\s*sử\s*dụng)?\s*:/i.test(cleaned)) {
-            card.target = cleaned.replace(/^đối\s*tượng(\s*sử\s*dụng)?\s*:/i, "").trim();
+          } else if (/^(đối\s*tượng(\s*sử\s*dụng)?|độ\s*tuổi)\s*:/i.test(cleaned)) {
+            card.target = cleaned.replace(/^(đối\s*tượng(\s*sử\s*dụng)?|độ\s*tuổi)\s*:/i, "").trim();
             field = "target";
+          } else if (/^(điểm\s*nổi\s*bật|công\s*dụng)\s*:/i.test(cleaned)) {
+            card.highlight = cleaned.replace(/^(điểm\s*nổi\s*bật|công\s*dụng)\s*:/i, "").trim();
+            field = "highlight";
           } else if (/^giá\s*bán(\s*tham\s*khảo)?\s*:/i.test(cleaned)) {
             card.price = cleaned.replace(/^giá\s*bán(\s*tham\s*khảo)?\s*:/i, "").trim();
             field = "price";
@@ -765,6 +773,7 @@
           } else {
             if (field === "group") card.group = `${card.group} ${cleaned}`.trim();
             else if (field === "target") card.target = `${card.target} ${cleaned}`.trim();
+            else if (field === "highlight") card.highlight = `${card.highlight} ${cleaned}`.trim();
             else if (field === "price") card.price = card.price ? `${card.price} / ${cleaned}` : cleaned;
             else if (field === "ingredient") card.ingredient = `${card.ingredient} ${cleaned}`.trim();
             else if (field === "nutrition") card.nutrition = `${card.nutrition} ${cleaned}`.trim();
