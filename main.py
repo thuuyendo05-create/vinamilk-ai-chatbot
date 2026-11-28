@@ -1,6 +1,6 @@
+import csv
 import os
 import re
-import csv
 import unicodedata
 from datetime import datetime
 from typing import List, Optional
@@ -10,10 +10,8 @@ from fastapi import FastAPI, HTTPException
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import FileResponse
 from pydantic import BaseModel
-from google import genai
-from google.genai import types
 
-app = FastAPI(title="Vinamilk AI Customer Assistant")
+app = FastAPI(title="Vinamilk Excel Assistant")
 
 app.add_middleware(
     CORSMiddleware,
@@ -25,13 +23,6 @@ app.add_middleware(
 
 EXCEL_FILE = "VINAMILK.xlsx"
 LOG_FILE = "chat_history.csv"
-GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
-
-MODEL_CANDIDATES = [
-    "gemini-2.5-flash-lite",
-    "gemini-2.5-flash",
-    "gemini-2.0-flash-lite",
-]
 
 
 def normalize_text(text: str) -> str:
@@ -43,8 +34,8 @@ def normalize_text(text: str) -> str:
     return re.sub(r"\s+", " ", text).strip()
 
 
-def load_product_links(excel_path: str) -> List[dict]:
-    """Chỉ trích xuất tên sản phẩm và link dẫn tới trang sản phẩm từ file Excel."""
+def load_excel_products(excel_path: str) -> List[dict]:
+    """Đọc toàn bộ dữ liệu sản phẩm từ file Excel."""
     if not os.path.exists(excel_path):
         return []
     try:
@@ -52,88 +43,180 @@ def load_product_links(excel_path: str) -> List[dict]:
     except Exception:
         return []
 
-    records = []
-    for _, row in df.iterrows():
-        name = ""
-        url = ""
+    products = []
+    for idx, row in df.iterrows():
+        item = {
+            "id": int(idx) + 1,
+            "name": "",
+            "group": "",
+            "target": "",
+            "price": "",
+            "ingredient": "",
+            "nutrition": "",
+            "usage": "",
+            "url": "",
+            "extra_fields": [],
+            "norm": "",
+        }
+        all_texts = []
+
         for col in df.columns:
-            col_norm = normalize_text(col)
             val = str(row[col]).strip()
-            if not val:
+            if not val or val.lower() in {"nan", "none", "null", "-"}:
                 continue
-            if not url and ("http://" in val or "https://" in val):
+
+            col_norm = normalize_text(col)
+            all_texts.append(f"{col}: {val}")
+
+            if not item["url"] and ("http://" in val or "https://" in val):
                 match = re.search(r"https?://[^\s)\]]+", val)
                 if match:
-                    url = match.group(0)
-            if not name and any(k in col_norm for k in ["ten", "san pham", "product", "name"]):
-                if not val.startswith("http"):
-                    name = val
-        if not name:
+                    item["url"] = match.group(0).strip()
+                continue
+
+            if not item["name"] and any(k in col_norm for k in ["ten", "san pham", "product", "name", "tieu de"]):
+                item["name"] = val
+            elif not item["group"] and any(k in col_norm for k in ["nhom", "danh muc", "loai", "dong", "category", "nganh"]):
+                item["group"] = val
+            elif not item["target"] and any(k in col_norm for k in ["doi tuong", "do tuoi", "phu hop", "target", "age"]):
+                item["target"] = val
+            elif not item["price"] and any(k in col_norm for k in ["gia", "price", "vnd", "don gia"]):
+                item["price"] = val
+            elif not item["ingredient"] and any(k in col_norm for k in ["thanh phan", "dac diem", "mo ta", "cong dung", "ingredient", "detail"]):
+                item["ingredient"] = val
+            elif not item["nutrition"] and any(k in col_norm for k in ["dinh duong", "nutrition", "nang luong"]):
+                item["nutrition"] = val
+            elif not item["usage"] and any(k in col_norm for k in ["huong dan", "cach dung", "cach pha", "su dung", "usage"]):
+                item["usage"] = val
+            else:
+                item["extra_fields"].append(f"{col}: {val}")
+
+        if not item["name"]:
             for col in df.columns:
                 val = str(row[col]).strip()
-                if val and not val.startswith("http") and len(val) > 3:
-                    name = val
+                if val and not val.startswith("http") and len(val) > 2:
+                    item["name"] = val
                     break
-        if name and url:
-            records.append({
-                "name": name,
-                "norm": normalize_text(name),
-                "url": url,
-            })
-    return records
+
+        combined_search = " ".join([
+            item["name"],
+            item["group"],
+            item["target"],
+            item["price"],
+            item["ingredient"],
+            item["nutrition"],
+            item["usage"],
+            " ".join(all_texts),
+        ])
+        item["norm"] = normalize_text(combined_search)
+
+        if item["name"] or item["norm"]:
+            products.append(item)
+
+    return products
 
 
-PRODUCT_LINKS = load_product_links(EXCEL_FILE)
+EXCEL_PRODUCTS = load_excel_products(EXCEL_FILE)
 
 
-def find_matching_links(query: str, limit: int = 5) -> List[dict]:
+def is_greeting(q_norm: str) -> bool:
+    greetings = {"xin chao", "chao", "chao ban", "hi", "hello", "alo", "hey"}
+    return q_norm in greetings or any(q_norm.startswith(g + " ") for g in greetings)
+
+
+def search_products(query: str, limit: int = 5) -> List[dict]:
     q_norm = normalize_text(query)
-    if not q_norm or not PRODUCT_LINKS:
+    if not EXCEL_PRODUCTS:
         return []
-    tokens = [t for t in q_norm.split() if len(t) >= 2 and t not in {"sua", "vinamilk", "gia", "bao", "nhieu", "loai", "cho", "cua", "tu", "van"}]
+    if not q_norm:
+        return EXCEL_PRODUCTS[:limit]
+
+    stop_words = {
+        "sua", "vinamilk", "gia", "bao", "nhieu", "loai", "cho", "cua", "tu",
+        "van", "hoi", "ve", "cac", "dong", "san", "pham", "muon", "biet",
+        "xem", "nao", "gi", "co", "va", "hay", "la", "thi", "toi", "minh", "ban"
+    }
+    tokens = [t for t in q_norm.split() if len(t) >= 2 and t not in stop_words]
     if not tokens:
         tokens = [t for t in q_norm.split() if len(t) >= 2]
 
     scored = []
-    for item in PRODUCT_LINKS:
-        score = sum(1 for tk in tokens if tk in item["norm"])
-        if q_norm in item["norm"]:
-            score += 3
+    for prod in EXCEL_PRODUCTS:
+        name_norm = normalize_text(prod["name"])
+        score = 0
+
+        if q_norm in name_norm:
+            score += 10
+        elif q_norm in prod["norm"]:
+            score += 6
+
+        for tk in tokens:
+            if tk in name_norm:
+                score += 4
+            elif tk in prod["norm"]:
+                score += 2
+
         if score > 0:
-            scored.append((score, item))
+            scored.append((score, prod))
 
     scored.sort(key=lambda x: x[0], reverse=True)
-    return [item for _, item in scored[:limit]]
+    return [p for _, p in scored[:limit]]
 
 
-def log_chat(user_msg: str, bot_reply: str, model_used: str):
+def format_products_reply(query: str, matched: List[dict]) -> str:
+    if not EXCEL_PRODUCTS:
+        return (
+            f"Chào bạn, hiện chưa đọc được file {EXCEL_FILE}. "
+            "Hãy kiểm tra xem file VINAMILK.xlsx đã nằm cùng thư mục với main.py chưa nhé.\n"
+            "https://www.vinamilk.com.vn/"
+        )
+
+    if not matched:
+        sample_names = ", ".join(p["name"] for p in EXCEL_PRODUCTS[:5] if p["name"])
+        msg = (
+            f"Chào bạn, mình chưa tìm thấy sản phẩm khớp trực tiếp với \"{query}\" trong file dữ liệu hiện tại."
+        )
+        if sample_names:
+            msg += f"\nMột số sản phẩm có trong dữ liệu: {sample_names}."
+        msg += "\nhttps://www.vinamilk.com.vn/"
+        return msg
+
+    lines = [f"Chào bạn, dưới đây là thông tin từ file dữ liệu cho \"{query}\":"]
+    for p in matched:
+        title = p["name"] or f"Sản phẩm #{p['id']}"
+        lines.append(title)
+        if p["group"]:
+            lines.append(f"Nhóm: {p['group']}")
+        if p["target"]:
+            lines.append(f"Đối tượng sử dụng: {p['target']}")
+        if p["price"]:
+            lines.append(f"Giá bán tham khảo: {p['price']}")
+        if p["ingredient"]:
+            lines.append(f"Đặc điểm / Thành phần: {p['ingredient']}")
+        if p["nutrition"]:
+            lines.append(f"Thông tin dinh dưỡng: {p['nutrition']}")
+        if p["usage"]:
+            lines.append(f"Hướng dẫn sử dụng: {p['usage']}")
+
+        if not any([p["group"], p["target"], p["price"], p["ingredient"], p["nutrition"], p["usage"]]):
+            for ex in p["extra_fields"][:4]:
+                lines.append(ex)
+
+        lines.append(p["url"] or "https://www.vinamilk.com.vn/")
+
+    return "\n".join(lines)
+
+
+def log_chat(user_msg: str, bot_reply: str):
     file_exists = os.path.exists(LOG_FILE)
     try:
         with open(LOG_FILE, mode="a", newline="", encoding="utf-8-sig") as f:
             writer = csv.writer(f)
             if not file_exists:
-                writer.writerow(["timestamp", "model", "user_message", "bot_reply"])
-            writer.writerow([datetime.now().isoformat(timespec="seconds"), model_used, user_msg, bot_reply])
+                writer.writerow(["timestamp", "source", "user_message", "bot_reply"])
+            writer.writerow([datetime.now().isoformat(timespec="seconds"), "excel-only", user_msg, bot_reply])
     except Exception:
         pass
-
-
-SYSTEM_INSTRUCTION = """
-Bạn là Trợ lý AI Tư vấn Khách hàng chính thức của Vinamilk (website: https://www.vinamilk.com.vn/).
-
-Nguyên tắc trả lời:
-1. Trả lời tự nhiên, lịch sự, chính xác dựa trên kiến thức về sản phẩm, dinh dưỡng và thông tin công bố trên website chính thức của Vinamilk (https://www.vinamilk.com.vn/).
-2. Tuyệt đối KHÔNG tự bịa số liệu chi tiết nếu không chắc chắn; với giá bán hoặc quy cách đóng gói, nêu mức tham khảo theo các dòng phổ biến trên vinamilk.com.vn và lưu ý giá có thể thay đổi tùy kênh bán/chương trình khuyến mãi.
-3. Trình bày mạch lạc, dễ đọc:
-   - Mở đầu bằng 1 câu chào/dẫn ngắn gọn.
-   - Khi giới thiệu sản phẩm, ghi rõ tên sản phẩm trên một dòng riêng, bên dưới chia rõ các mục:
-     Đối tượng sử dụng: ...
-     Giá bán tham khảo: ... (nếu có nhiều quy cách thì ngăn cách bằng dấu "/" để giao diện tự tách dòng)
-     Đặc điểm / Thành phần chính: ...
-     Hướng dẫn sử dụng: ...
-   - Nếu được cung cấp danh sách link sản phẩm khớp từ hệ thống bên dưới, hãy gắn đúng link đó ở cuối mỗi sản phẩm tương ứng (mỗi link trên 1 dòng riêng). Nếu không có link khớp trong danh sách, gắn link danh mục chính thức https://www.vinamilk.com.vn/
-4. Trả lời bằng tiếng Việt rõ ràng, không dùng ký tự trang trí rườm rà.
-""".strip()
 
 
 class HistoryItem(BaseModel):
@@ -153,7 +236,13 @@ async def serve_home():
 
 @app.get("/health")
 async def health_check():
-    return {"status": "ok", "linked_products": len(PRODUCT_LINKS)}
+    return {
+        "status": "ok",
+        "mode": "excel-only",
+        "excel_file": EXCEL_FILE,
+        "excel_exists": os.path.exists(EXCEL_FILE),
+        "products_count": len(EXCEL_PRODUCTS),
+    }
 
 
 @app.post("/chat")
@@ -162,63 +251,16 @@ async def chat_endpoint(payload: ChatRequest):
     if not user_message:
         raise HTTPException(status_code=400, detail="Tin nhắn không được để trống.")
 
-    if not GEMINI_API_KEY:
-        raise HTTPException(status_code=500, detail="Chưa cấu hình biến môi trường GEMINI_API_KEY trên server.")
-
-    matched_links = find_matching_links(user_message, limit=5)
-    link_hint = ""
-    if matched_links:
-        lines = [f"- {m['name']}: {m['url']}" for m in matched_links]
-        link_hint = (
-            "\n\n[Danh sách link sản phẩm tham chiếu từ hệ thống — chỉ dùng đúng đường link này nếu nhắc tới sản phẩm tương ứng, KHÔNG lấy thông tin mô tả khác ngoài link]:\n"
-            + "\n".join(lines)
+    q_norm = normalize_text(user_message)
+    if is_greeting(q_norm):
+        reply = (
+            f"Xin chào! Mình là trợ lý tra cứu sản phẩm Vinamilk (hiện đang có {len(EXCEL_PRODUCTS)} dòng dữ liệu từ {EXCEL_FILE}). "
+            "Bạn muốn tìm sản phẩm nào, mức giá hay đối tượng sử dụng nào?"
         )
+        log_chat(user_message, reply)
+        return {"reply": reply, "mode": "excel-only"}
 
-    client = genai.Client(api_key=GEMINI_API_KEY)
-
-    contents = []
-    for item in (payload.history or [])[-6:]:
-        role = "user" if item.role == "user" else "model"
-        if item.text:
-            contents.append(types.Content(role=role, parts=[types.Part.from_text(text=item.text)]))
-
-    contents.append(
-        types.Content(
-            role="user",
-            parts=[types.Part.from_text(text=user_message + link_hint)],
-        )
-    )
-
-    last_error = None
-    for model_name in MODEL_CANDIDATES:
-        try:
-            response = client.models.generate_content(
-                model=model_name,
-                contents=contents,
-                config=types.GenerateContentConfig(
-                    system_instruction=SYSTEM_INSTRUCTION,
-                    temperature=0.4,
-                    max_output_tokens=1000,
-                ),
-            )
-            reply_text = (response.text or "").strip()
-            if reply_text:
-                log_chat(user_message, reply_text, model_name)
-                return {"reply": reply_text, "model": model_name}
-        except Exception as exc:
-            last_error = str(exc)
-            continue
-
-    fallback_reply = (
-        "Chào bạn, hiện hệ thống AI của Vinamilk đang tạm thời bận. "
-        "Bạn có thể tham khảo trực tiếp danh mục sản phẩm và thông tin dinh dưỡng mới nhất tại trang chủ chính thức:\n"
-        "https://www.vinamilk.com.vn/"
-    )
-    if matched_links:
-        links_str = "\n".join(f"{m['name']}\n{m['url']}" for m in matched_links[:3])
-        fallback_reply = (
-            "Chào bạn, hiện trợ lý AI đang quá tải nhẹ. Dưới đây là các đường dẫn sản phẩm Vinamilk liên quan để bạn xem nhanh:\n"
-            + links_str
-        )
-    log_chat(user_message, f"[FALLBACK] {last_error}", "fallback")
-    return {"reply": fallback_reply, "model": "fallback"}
+    matched = search_products(user_message, limit=5)
+    reply = format_products_reply(user_message, matched)
+    log_chat(user_message, reply)
+    return {"reply": reply, "mode": "excel-only", "matched_count": len(matched)}
