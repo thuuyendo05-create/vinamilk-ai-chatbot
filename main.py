@@ -45,6 +45,7 @@ def normalize_text(text: str) -> str:
 
 
 def load_product_catalog(excel_path: str) -> List[dict]:
+    """Đọc đầy đủ thông tin và link sản phẩm từ file Excel làm nguồn tham chiếu chính."""
     if not os.path.exists(excel_path):
         return []
     try:
@@ -56,10 +57,11 @@ def load_product_catalog(excel_path: str) -> List[dict]:
     for _, row in df.iterrows():
         name = ""
         url = ""
-        summary_parts = []
+        fields = []
 
         for col in df.columns:
-            col_norm = normalize_text(col)
+            col_str = str(col).strip()
+            col_norm = normalize_text(col_str)
             val = re.sub(r"\s+", " ", str(row[col]).strip())
             if not val:
                 continue
@@ -73,7 +75,7 @@ def load_product_catalog(excel_path: str) -> List[dict]:
             if not name and any(k in col_norm for k in ["ten", "san pham", "product", "name"]):
                 name = val
             else:
-                summary_parts.append(f"{col}: {val}")
+                fields.append(f"{col_str}: {val}")
 
         if not name:
             for col in df.columns:
@@ -83,12 +85,12 @@ def load_product_catalog(excel_path: str) -> List[dict]:
                     break
 
         if name:
-            blob = f"{name} " + " ".join(summary_parts)
+            blob = f"{name} " + " ".join(fields)
             records.append({
                 "name": name,
                 "norm": normalize_text(blob),
                 "url": url or "https://www.vinamilk.com.vn/",
-                "summary": " | ".join(summary_parts[:5]),
+                "details": " | ".join(fields),
             })
     return records
 
@@ -96,7 +98,7 @@ def load_product_catalog(excel_path: str) -> List[dict]:
 PRODUCT_CATALOG = load_product_catalog(EXCEL_FILE)
 
 
-def retrieve_relevant_context(query: str, limit: int = 5) -> str:
+def retrieve_relevant_context(query: str, limit: int = 6) -> str:
     q_norm = normalize_text(query)
     if not q_norm or not PRODUCT_CATALOG:
         return ""
@@ -104,7 +106,8 @@ def retrieve_relevant_context(query: str, limit: int = 5) -> str:
     stopwords = {
         "sua", "vinamilk", "gia", "bao", "nhieu", "loai", "cho", "cua", "tu",
         "van", "toi", "bi", "di", "ung", "nen", "tranh", "san", "pham", "nao",
-        "la", "gi", "thi", "va", "hay", "co", "khong", "duoc", "nhung", "tot"
+        "la", "gi", "thi", "va", "hay", "co", "khong", "duoc", "nhung", "tot",
+        "ve", "thong", "tin", "chi", "tiet"
     }
     tokens = [t for t in q_norm.split() if len(t) >= 2 and t not in stopwords]
     if not tokens:
@@ -117,7 +120,7 @@ def retrieve_relevant_context(query: str, limit: int = 5) -> str:
     for item in PRODUCT_CATALOG:
         score = sum(1 for tk in tokens if tk in item["norm"])
         if q_norm in item["norm"]:
-            score += 3
+            score += 4
         if score > 0:
             scored.append((score, item))
 
@@ -128,8 +131,13 @@ def retrieve_relevant_context(query: str, limit: int = 5) -> str:
 
     lines = []
     for it in top_items:
-        lines.append(f"- {it['name']} | {it['summary']} | Link: {it['url']}")
-    return "\n\n[Dữ liệu tham chiếu từ file nội bộ — chỉ chắt lọc đúng ý người dùng hỏi, KHÔNG sao chép nguyên cục]:\n" + "\n".join(lines)
+        detail_part = f" ({it['details']})" if it["details"] else ""
+        lines.append(f"- Tên: {it['name']}{detail_part} | Link: {it['url']}")
+
+    return (
+        "\n\n[Dữ liệu từ file VINAMILK.xlsx của người dùng — ưu tiên làm căn cứ chính kết hợp website https://www.vinamilk.com.vn/, KHÔNG dùng nguồn ngoài không kiểm chứng]:\n"
+        + "\n".join(lines)
+    )
 
 
 def log_chat(user_msg: str, bot_reply: str, model_used: str):
@@ -145,20 +153,30 @@ def log_chat(user_msg: str, bot_reply: str, model_used: str):
 
 
 SYSTEM_INSTRUCTION = """
-Bạn là Trợ lý AI Tư vấn Khách hàng của Vinamilk, kết hợp kiến thức về danh mục sản phẩm trên website https://www.vinamilk.com.vn/ và dữ liệu tham chiếu được cung cấp.
+Bạn là Trợ lý AI Tư vấn Khách hàng của Vinamilk.
 
-QUY TẮC CỐT LÕI — TRẢ LỜI ĐÚNG TRỌNG TÂM, KHÔNG DÀI DÒNG LAN MAN:
-1. Chỉ trả lời ĐÚNG thông tin trọng tâm mà người dùng đang hỏi; KHÔNG tự thêm các mục không được hỏi (ví dụ: hỏi giá thì chỉ nói giá/quy cách; hỏi cách dùng/HDSD thì chỉ nói HDSD).
-2. Khi người dùng hỏi gợi ý / tư vấn / liệt kê sản phẩm theo nhóm hoặc đối tượng (ví dụ: "sản phẩm tốt cho trẻ em", "tư vấn sữa cho bé/người lớn"), hãy nêu ngắn gọn cho từng sản phẩm:
-   - Tên sản phẩm (trên 1 dòng riêng)
-   - Đối tượng / Độ tuổi: ...
-   - Điểm nổi bật: ... (1-2 ý ngắn gọn về lợi ích dinh dưỡng chính)
-   - Link sản phẩm trên 1 dòng riêng ở cuối mỗi sản phẩm.
-3. TUYỆT ĐỐI KHÔNG bê nguyên văn cả dòng dữ liệu thô từ file/bảng vào câu trả lời. Hãy tổng hợp, diễn đạt lại tự nhiên, gọn gàng, dễ đọc.
-4. Khi người dùng hỏi về DỊ ỨNG hoặc NÊN TRÁNH SẢN PHẨM NÀO:
-   - Phân tích rõ các nhóm sản phẩm Vinamilk thường chứa thành phần liên quan (đạm sữa bò/lactose, đậu nành/hạt, lúa mạch/ngũ cốc...).
-   - Gợi ý nhóm sản phẩm thay thế phù hợp hơn và nhắc kiểm tra kỹ bảng thành phần trên bao bì / tham khảo ý kiến bác sĩ nếu dị ứng nặng.
-5. Trả lời bằng tiếng Việt ngắn gọn, rõ ý, giữ đúng phong cách tư vấn của Vinamilk.
+NGUỒN DỮ LIỆU BẮT BUỘC:
+- Chỉ sử dụng dữ liệu từ file của người dùng (VINAMILK.xlsx) được cung cấp kèm câu hỏi và thông tin từ website chính thức của Vinamilk (https://www.vinamilk.com.vn/).
+- TUYỆT ĐỐI KHÔNG lấy thông tin từ các nguồn bên ngoài khác chưa được kiểm chứng. Nếu mục nào không có trong file và không xác thực được từ website Vinamilk, hãy ghi rõ là chưa có thông tin xác thực trên hệ thống/website thay vì tự bịa hoặc lấy nguồn ngoài.
+
+QUY TẮC TRẢ LỜI THEO TÌNH HUỐNG:
+1. KHI HỎI VỀ GIÁ CỦA SẢN PHẨM:
+   - Lấy thông tin giá / quy cách trong file dữ liệu của người dùng làm CHÍNH, kết hợp đối chiếu với thông tin trên https://www.vinamilk.com.vn/.
+   - Tập trung trọng tâm vào tên sản phẩm và mức giá/quy cách tham khảo (ngăn cách nhiều mức giá/quy cách bằng dấu "/" để giao diện tự tách dòng), kèm link sản phẩm trên một dòng riêng. Không lan man sang các mục khác trừ khi được hỏi thêm.
+2. KHI HỎI VỀ 1 SẢN PHẨM CỤ THỂ (ví dụ: "sữa socola", tên dòng sữa/sản phẩm cụ thể):
+   - Trả lời ĐẦY ĐỦ các thông tin của sản phẩm đó bằng cách tổng hợp từ file dữ liệu của người dùng + website https://www.vinamilk.com.vn/, trình bày rõ từng mục trên các dòng riêng:
+     Tên sản phẩm (1 dòng riêng)
+     Đối tượng sử dụng: ...
+     Thành phần chính: ...
+     Công dụng: ...
+     Hướng dẫn sử dụng: ...
+     Giá bán tham khảo: ...
+     Link sản phẩm (1 dòng riêng ở cuối thẻ sản phẩm)
+3. KHI HỎI GỢI Ý / LIỆT KÊ NHÓM SẢN PHẨM (ví dụ: "sản phẩm tốt cho trẻ em"):
+   - Nêu tên sản phẩm, đối tượng/độ tuổi, điểm nổi bật/công dụng ngắn gọn và link sản phẩm cho từng sản phẩm dựa trên file + website Vinamilk.
+4. KHI HỎI VỀ DỊ ỨNG / NÊN TRÁNH SẢN PHẨM NÀO:
+   - Phân tích nhóm thành phần liên quan dựa trên file và website Vinamilk, gợi ý nhóm thay thế phù hợp và khuyên kiểm tra bao bì / tư vấn bác sĩ khi dị ứng nặng.
+5. Trả lời bằng tiếng Việt rõ ràng, mạch lạc, không sao chép nguyên văn cả dòng thô dài dòng từ file.
 """.strip()
 
 
@@ -198,7 +216,7 @@ async def chat_endpoint(payload: ChatRequest):
             "model": "no-key",
         }
 
-    context_hint = retrieve_relevant_context(user_message, limit=5)
+    context_hint = retrieve_relevant_context(user_message, limit=6)
     client = genai.Client(api_key=GEMINI_API_KEY)
 
     contents = []
@@ -222,8 +240,8 @@ async def chat_endpoint(payload: ChatRequest):
                 contents=contents,
                 config=types.GenerateContentConfig(
                     system_instruction=SYSTEM_INSTRUCTION,
-                    temperature=0.35,
-                    max_output_tokens=1100,
+                    temperature=0.3,
+                    max_output_tokens=1200,
                 ),
             )
             reply_text = (response.text or "").strip()
