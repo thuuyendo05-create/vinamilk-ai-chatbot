@@ -28,10 +28,10 @@ LOG_FILE = "chat_history.csv"
 GEMINI_API_KEY = os.getenv("GEMINI_API_KEY", "").strip()
 
 MODEL_CANDIDATES = [
-    "gemini-2.5-flash",
+    "gemini-3.5-flash-lite",
+    "gemini-3.8-flash",
+    "gemini-3.1-flash-lite",
     "gemini-2.5-flash-lite",
-    "gemini-2.0-flash",
-    "gemini-2.0-flash-lite",
 ]
 
 
@@ -232,6 +232,6 @@ async def chat_endpoint(payload: ChatRequest):
 
     log_chat(user_message, f"[ERROR] {last_error}", "error")
     return {
-        "reply": f"Chào bạn, hiện trợ lý AI đang tạm thời gián đoạn kết nối ({last_error[:120]}). Bạn có thể tham khảo trực tiếp thông tin sản phẩm tại https://www.vinamilk.com.vn/",
+        "reply": "Chào bạn, hiện trợ lý AI đang tạm thời quá tải hoặc bận xử lý. Bạn có thể tham khảo trực tiếp thông tin sản phẩm tại https://www.vinamilk.com.vn/",
         "model": "fallback",
     }
